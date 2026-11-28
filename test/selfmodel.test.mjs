@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildSelfModel, writeSelfModel } from '../src/selfmodel.mjs';
@@ -62,5 +62,62 @@ describe('capabilities are published with their meaning, or not at all', () => {
     const root = repo();
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'x', dependencies: { next: '16.0.0', ai: '6.0.0' } }));
     assert.ok(buildSelfModel(root, cfg([])).model.depends_on.includes('model provider'));
+  });
+});
+
+// TrackPass, 2026-11-26: live and sensing, but its self-model said `emitting: false` and listed
+// no database, because it reaches Prisma and @mrbrix/sense only through the monorepo's shared
+// `@motoverse/db` package. And Motobot shares that package without being switched on, so
+// "follow the package" alone would have made it claim to report. Both cases, on a real layout.
+describe('a monorepo app is described by what it is actually built from', () => {
+  function monorepo({ appDeps = { next: '16.0.0', '@co/db': '^1.0.0' }, npmSense = false } = {}) {
+    const top = mkdtempSync(join(tmpdir(), 'mono-'));
+    const app = join(top, 'apps/site');
+    mkdirSync(join(top, 'packages/db'), { recursive: true });
+    writeFileSync(join(top, 'packages/db/package.json'), JSON.stringify({ name: '@co/db', dependencies: { '@prisma/client': '7.0.0', '@mrbrix/sense': 'file:x.tgz' } }));
+    mkdirSync(join(top, 'node_modules/@co'), { recursive: true });
+    symlinkSync(join(top, 'packages/db'), join(top, 'node_modules/@co/db'));
+    if (npmSense) {
+      // A package installed from npm that itself depends on @mrbrix/sense: NOT this property's.
+      mkdirSync(join(top, 'node_modules/some-lib'), { recursive: true });
+      writeFileSync(join(top, 'node_modules/some-lib/package.json'), JSON.stringify({ name: 'some-lib', dependencies: { '@mrbrix/sense': '1.0.0', '@prisma/client': '7.0.0' } }));
+    }
+    mkdirSync(app, { recursive: true });
+    writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'site', dependencies: appDeps }));
+    return app;
+  }
+  const sense = (root, senseCfg, env) => buildSelfModel(root, { ...cfg([]), sense: senseCfg }).model;
+
+  test('sensing through a workspace package counts, as server signals', () => {
+    const m = sense(monorepo());
+    assert.deepEqual(m.sense, { emitting: true, classes: ['signal'], via: '@co/db (@mrbrix/sense)' });
+    assert.ok(m.depends_on.includes('postgres'));
+    assert.ok(m.depends_on.includes('mrbrix sense'));
+  });
+
+  test('an npm package that senses is someone else\'s code, not this property\'s', () => {
+    const m = sense(monorepo({ appDeps: { next: '16.0.0', 'some-lib': '1.0.0' }, npmSense: true }));
+    assert.equal(m.sense.emitting, false);
+    assert.ok(!m.depends_on.includes('postgres'));
+  });
+
+  test('wired but not switched on: the setting named in config is not set, so it does not claim to report', () => {
+    const saved = process.env.SENSE_BRAND_TEST;
+    delete process.env.SENSE_BRAND_TEST;
+    const m = sense(monorepo(), { switchedOnBy: 'SENSE_BRAND_TEST' });
+    assert.equal(m.sense.emitting, false);
+    assert.equal(m.sense.switched_on_by, 'SENSE_BRAND_TEST');
+    assert.match(m.sense.note, /not set/);
+    process.env.SENSE_BRAND_TEST = 'value-that-must-not-appear-7f3a';
+    const on = sense(monorepo(), { switchedOnBy: 'SENSE_BRAND_TEST' });
+    assert.equal(on.sense.emitting, true);
+    // Whether it is set, never what it is set to.
+    assert.ok(!JSON.stringify(on).includes('value-that-must-not-appear-7f3a'));
+    if (saved === undefined) delete process.env.SENSE_BRAND_TEST; else process.env.SENSE_BRAND_TEST = saved;
+  });
+
+  test('an app with @mrbrix/sense of its own still gets all three classes', () => {
+    const m = sense(monorepo({ appDeps: { next: '16.0.0', '@mrbrix/sense': 'file:x.tgz' } }));
+    assert.deepEqual(m.sense.classes, ['reflex', 'signal', 'sensation']);
   });
 });
