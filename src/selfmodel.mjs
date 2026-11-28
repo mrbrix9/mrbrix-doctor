@@ -12,7 +12,7 @@
 // Anything neither derived nor declared is emitted as "undeclared" rather than guessed.
 // A guess here is exactly the fabrication the portfolio's loudest rule forbids.
 
-import { readFileSync, existsSync, readdirSync, mkdirSync, writeFileSync, statSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, mkdirSync, writeFileSync, statSync, realpathSync } from 'node:fs';
 import { join, relative, dirname } from 'node:path';
 
 const IGNORE = new Set(['node_modules', '.next', '.git', 'dist', 'build', '.vercel', 'coverage', '.turbo', 'out']);
@@ -102,9 +102,47 @@ function resolveCapabilities(root, declared) {
   return { caps: caps.sort((a, b) => a.path.localeCompare(b.path)), phantom, malformed };
 }
 
-/** DERIVED: what this property depends on, inferred from real package entries only. */
-function deriveDependsOn(pkg) {
+const SENSE_PKG = /@mrbrix\/sense|mrbrix-sense/;
+
+/**
+ * The workspace packages this app depends on: siblings in the same repository (a monorepo's
+ * `packages/*`), resolved the way Node does, from node_modules beside the app and then each
+ * parent directory, since a monorepo hoists them to its root.
+ *
+ * Only a package whose real location is NOT inside a node_modules folder counts: that is a
+ * workspace link into this repository. A package installed from npm is someone else's code,
+ * and its own dependencies are not this property's. Without this, an app that reaches Prisma
+ * and @mrbrix/sense through a shared `@company/db` package was described as depending on
+ * neither and as not sensing at all (TrackPass, 2026-11-26), while it was live and sensing.
+ */
+function workspaceDeps(root, pkg) {
+  const out = [];
+  for (const name of Object.keys(pkg?.dependencies ?? {})) {
+    let dir = root;
+    for (let i = 0; i < 10; i++) {
+      const candidate = join(dir, 'node_modules', name);
+      if (existsSync(join(candidate, 'package.json'))) {
+        let real = candidate;
+        try { real = realpathSync(candidate); } catch { /* unreadable link: treat as not ours */ }
+        if (!real.split(/[\\/]/).includes('node_modules')) {
+          const wpkg = readJson(join(real, 'package.json'));
+          if (wpkg) out.push({ name, pkg: wpkg });
+        }
+        break;
+      }
+      const up = dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
+  }
+  return out;
+}
+
+/** DERIVED: what this property depends on, inferred from real package entries only: its own,
+ *  and those of the workspace packages it is built from (their runtime dependencies only). */
+function deriveDependsOn(pkg, workspace = []) {
   const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
+  for (const w of workspace) Object.assign(deps, w.pkg?.dependencies ?? {});
   const map = [
     [/^@prisma\/client$|^prisma$/, 'postgres'],
     [/^@neondatabase\//, 'postgres (neon)'],
@@ -115,7 +153,7 @@ function deriveDependsOn(pkg) {
     [/^@anthropic-ai\/sdk$|^openai$|^ai$|^@ai-sdk\//, 'model provider'],
     [/^@vercel\/blob$/, 'object storage'],
     [/identity-sdk|@mrbrix\/identity/, 'mrbrix identity'],
-    [/@mrbrix\/sense|mrbrix-sense/, 'mrbrix sense'],
+    [SENSE_PKG, 'mrbrix sense'],
     [/ayo-sdk|@mrbrix\/ayo/, 'mrbrix ayo'],
   ];
   const found = new Set();
@@ -123,16 +161,36 @@ function deriveDependsOn(pkg) {
   return [...found].sort();
 }
 
-/** DERIVED: is this property actually wired to the nervous system, or does it just claim to be. */
-function deriveSense(root, pkg) {
-  const deps = { ...(pkg?.dependencies ?? {}) };
-  const hasPkg = Object.keys(deps).some(n => /@mrbrix\/sense|mrbrix-sense/.test(n));
+/**
+ * DERIVED: is this property actually wired to the nervous system, or does it just claim to be.
+ *
+ *  - The app depends on @mrbrix/sense itself: reflex, signal and sensation (it can mount the
+ *    browser half).
+ *  - It reaches @mrbrix/sense only through a workspace package (a shared database package
+ *    that senses its writes): signal, from the server.
+ *  - It has its own emitter file: signal.
+ *
+ * Wired is not the same as switched on. Where a property only senses when a setting is
+ * present (Motoverse's SENSE_BRAND: TrackPass has it, Motobot does not), doctor.config.json
+ * names it as `sense.switchedOnBy`, and this reads whether it is SET in the build's
+ * environment, never its value. Not set: wired, not emitting, and the model says why. That
+ * keeps a site that is wired but switched off from claiming it reports.
+ */
+function deriveSense(root, pkg, workspace = [], senseCfg = {}, env = process.env) {
+  const direct = Object.keys(pkg?.dependencies ?? {}).some(n => SENSE_PKG.test(n));
+  const through = direct ? null : workspace.find(w => Object.keys(w.pkg?.dependencies ?? {}).some(n => SENSE_PKG.test(n)));
   const hasEmit = ['src/lib/t1/emit.ts', 'lib/t1/emit.ts', 'src/lib/sense', 'lib/sense']
     .some(p => existsSync(join(root, p)));
   const classes = [];
-  if (hasPkg) classes.push('reflex', 'signal', 'sensation');
-  else if (hasEmit) classes.push('signal');
-  return { emitting: classes.length > 0, classes, via: hasPkg ? '@mrbrix/sense' : hasEmit ? 'direct emitter' : null };
+  if (direct) classes.push('reflex', 'signal', 'sensation');
+  else if (through || hasEmit) classes.push('signal');
+  const via = direct ? '@mrbrix/sense' : through ? `${through.name} (@mrbrix/sense)` : hasEmit ? 'direct emitter' : null;
+
+  const gate = typeof senseCfg?.switchedOnBy === 'string' && senseCfg.switchedOnBy.trim() ? senseCfg.switchedOnBy.trim() : null;
+  if (gate && classes.length && !String(env[gate] ?? '').trim()) {
+    return { emitting: false, classes: [], via, switched_on_by: gate, note: `wired, but ${gate} was not set when this was built, so nothing is sent` };
+  }
+  return { emitting: classes.length > 0, classes, via, ...(gate ? { switched_on_by: gate } : {}) };
 }
 
 /** DERIVED: which public surfaces exist on disk. */
@@ -149,6 +207,7 @@ function deriveSurfaces(root, baseUrl) {
 
 export function buildSelfModel(root, cfg) {
   const pkg = readJson(join(root, 'package.json'));
+  const workspace = workspaceDeps(root, pkg);
   const declared = cfg.self ?? {};
   const missing = ['purpose', 'realm', 'owns', 'authoritative_on', 'not_authoritative_on']
     .filter(k => declared[k] === undefined || (Array.isArray(declared[k]) && declared[k].length === 0));
@@ -165,8 +224,8 @@ export function buildSelfModel(root, cfg) {
     name: declared.name ?? pkg?.name ?? cfg.property,
     surfaces: deriveSurfaces(root, cfg.baseUrl),
     capabilities: caps,
-    depends_on: deriveDependsOn(pkg),
-    sense: deriveSense(root, pkg),
+    depends_on: deriveDependsOn(pkg, workspace),
+    sense: deriveSense(root, pkg, workspace, cfg.sense),
 
     // declared
     purpose: declared.purpose ?? null,
