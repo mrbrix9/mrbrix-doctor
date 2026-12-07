@@ -116,8 +116,30 @@ describe('a monorepo app is described by what it is actually built from', () => 
     if (saved === undefined) delete process.env.SENSE_BRAND_TEST; else process.env.SENSE_BRAND_TEST = saved;
   });
 
-  test('an app with @mrbrix/sense of its own still gets all three classes', () => {
-    const m = sense(monorepo({ appDeps: { next: '16.0.0', '@mrbrix/sense': 'file:x.tgz' } }));
-    assert.deepEqual(m.sense.classes, ['reflex', 'signal', 'sensation']);
+  // love proof., 2026-12-07: @mrbrix/sense of its own, sensing its writes on the server, nothing
+  // mounted in the browser. Having the package is not mounting the browser half.
+  test('an app with @mrbrix/sense of its own but no browser half: server signals only', () => {
+    const app = monorepo({ appDeps: { next: '16.0.0', '@mrbrix/sense': 'file:x.tgz' } });
+    mkdirSync(join(app, 'src/lib'), { recursive: true });
+    writeFileSync(join(app, 'src/lib/prisma.ts'), 'import { withSense } from "@mrbrix/sense";\n');
+    assert.deepEqual(sense(app).sense.classes, ['signal']);
+  });
+
+  test('an app that mounts the browser half gets all three classes', () => {
+    for (const spec of ['@mrbrix/sense/client', '@mrbrix/sense/sensing']) {
+      const app = monorepo({ appDeps: { next: '16.0.0', '@mrbrix/sense': 'file:x.tgz' } });
+      mkdirSync(join(app, 'app'), { recursive: true });
+      writeFileSync(join(app, 'app/layout.tsx'), `import { SenseProvider } from "${spec}";\n`);
+      assert.deepEqual(sense(app).sense.classes, ['reflex', 'signal', 'sensation'], spec);
+    }
+  });
+
+  test('the browser half inside node_modules or build output is not this property mounting it', () => {
+    const app = monorepo({ appDeps: { next: '16.0.0', '@mrbrix/sense': 'file:x.tgz' } });
+    for (const d of ['node_modules/x', '.next/server', 'dist']) {
+      mkdirSync(join(app, d), { recursive: true });
+      writeFileSync(join(app, d, 'a.js'), 'require("@mrbrix/sense/client");\n');
+    }
+    assert.deepEqual(sense(app).sense.classes, ['signal']);
   });
 });

@@ -33,6 +33,22 @@ function walkDirs(dir, out = [], depth = 0) {
   return out;
 }
 
+const BROWSER_HALF = /['"]@mrbrix\/sense\/(client|sensing)['"]/;
+const SOURCE = /\.(m?[jt]sx?|cjs)$/;
+
+/** Does this property's own source (not node_modules, not build output) import the browser half? */
+function mountsBrowserHalf(root) {
+  for (const dir of [root, ...walkDirs(root)]) {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      if (!e.isFile() || !SOURCE.test(e.name)) continue;
+      try { if (BROWSER_HALF.test(readFileSync(join(dir, e.name), 'utf8'))) return true; } catch { /* unreadable: not evidence */ }
+    }
+  }
+  return false;
+}
+
 /** Find the app-router root, whichever layout this property uses. */
 function appRoot(root) {
   for (const c of ['src/app', 'app']) if (existsSync(join(root, c))) return join(root, c);
@@ -164,8 +180,10 @@ function deriveDependsOn(pkg, workspace = []) {
 /**
  * DERIVED: is this property actually wired to the nervous system, or does it just claim to be.
  *
- *  - The app depends on @mrbrix/sense itself: reflex, signal and sensation (it can mount the
- *    browser half).
+ *  - The app depends on @mrbrix/sense itself: signal, and reflex and sensation only where its
+ *    own source imports the browser half (`@mrbrix/sense/client` or `/sensing`). Having the
+ *    package is not mounting it: love proof. (2026-12-07) senses its writes on the server and
+ *    mounts nothing in the browser, and was described as sensing visitors it never sees.
  *  - It reaches @mrbrix/sense only through a workspace package (a shared database package
  *    that senses its writes): signal, from the server.
  *  - It has its own emitter file: signal.
@@ -182,7 +200,10 @@ function deriveSense(root, pkg, workspace = [], senseCfg = {}, env = process.env
   const hasEmit = ['src/lib/t1/emit.ts', 'lib/t1/emit.ts', 'src/lib/sense', 'lib/sense']
     .some(p => existsSync(join(root, p)));
   const classes = [];
-  if (direct) classes.push('reflex', 'signal', 'sensation');
+  if (direct) {
+    if (mountsBrowserHalf(root)) classes.push('reflex', 'signal', 'sensation');
+    else classes.push('signal');
+  }
   else if (through || hasEmit) classes.push('signal');
   const via = direct ? '@mrbrix/sense' : through ? `${through.name} (@mrbrix/sense)` : hasEmit ? 'direct emitter' : null;
 
