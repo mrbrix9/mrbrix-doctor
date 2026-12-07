@@ -34,6 +34,8 @@ function walkDirs(dir, out = [], depth = 0) {
 }
 
 const BROWSER_HALF = /['"]@mrbrix\/sense\/(client|sensing)['"]/;
+// A copy of the package's dist/sensing.js, as a no-build site keeps one (Vera, 2026-12-07: MotoTerra).
+const SENSING_COPY = /^export function startSensing\s*\(/m;
 const SOURCE = /\.(m?[jt]sx?|cjs)$/;
 
 /** Does this property's own source (not node_modules, not build output) import the browser half? */
@@ -43,7 +45,9 @@ function mountsBrowserHalf(root) {
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
     for (const e of entries) {
       if (!e.isFile() || !SOURCE.test(e.name)) continue;
-      try { if (BROWSER_HALF.test(readFileSync(join(dir, e.name), 'utf8'))) return true; } catch { /* unreadable: not evidence */ }
+      let text;
+      try { text = readFileSync(join(dir, e.name), 'utf8'); } catch { continue; /* unreadable: not evidence */ }
+      if (BROWSER_HALF.test(text) || SENSING_COPY.test(text)) return true;
     }
   }
   return false;
@@ -180,10 +184,12 @@ function deriveDependsOn(pkg, workspace = []) {
 /**
  * DERIVED: is this property actually wired to the nervous system, or does it just claim to be.
  *
- *  - The app depends on @mrbrix/sense itself: signal, and reflex and sensation only where its
- *    own source imports the browser half (`@mrbrix/sense/client` or `/sensing`). Having the
- *    package is not mounting it: love proof. (2026-12-07) senses its writes on the server and
- *    mounts nothing in the browser, and was described as sensing visitors it never sees.
+ *  - The app depends on @mrbrix/sense itself: signal, and reflex and sensation only where it
+ *    mounts the browser half: its own source imports `@mrbrix/sense/client` or `/sensing`, or it
+ *    keeps its own copy of the package's sensing.js to load with a plain <script> (MotoTerra's
+ *    sense/nerve.js, loaded by sense/boot.js). Having the package is not mounting it: love proof.
+ *    (2026-12-07) senses its writes on the server and mounts nothing in the browser, and was
+ *    described as sensing visitors it never sees.
  *  - It reaches @mrbrix/sense only through a workspace package (a shared database package
  *    that senses its writes): signal, from the server.
  *  - It has its own emitter file: signal.

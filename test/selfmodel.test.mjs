@@ -134,6 +134,23 @@ describe('a monorepo app is described by what it is actually built from', () => 
     }
   });
 
+  // MotoTerra (Vera, 2026-12-07): no build step, so it keeps its own copy of the package's
+  // sensing.js (sense/nerve.js) and loads it with a <script>. No import string names the package.
+  test('a site that keeps its own copy of sensing.js mounts the browser half', () => {
+    const app = monorepo({ appDeps: { '@mrbrix/sense': 'file:x.tgz' } });
+    mkdirSync(join(app, 'sense'), { recursive: true });
+    writeFileSync(join(app, 'sense/nerve.js'), 'export const FORM_SENT_EVENT = "sense:form-sent";\nexport function startSensing(options) {\n  return () => {};\n}\n');
+    writeFileSync(join(app, 'sense/boot.js'), 'import { startSensing } from "./nerve.js";\nstartSensing({ route: location.pathname });\n');
+    assert.deepEqual(sense(app).sense.classes, ['reflex', 'signal', 'sensation']);
+  });
+
+  test('calling startSensing is not keeping a copy of it', () => {
+    const app = monorepo({ appDeps: { '@mrbrix/sense': 'file:x.tgz' } });
+    mkdirSync(join(app, 'src'), { recursive: true });
+    writeFileSync(join(app, 'src/x.js'), '// see startSensing in the docs\nconst startSensing = () => {};\n');
+    assert.deepEqual(sense(app).sense.classes, ['signal']);
+  });
+
   test('the browser half inside node_modules or build output is not this property mounting it', () => {
     const app = monorepo({ appDeps: { next: '16.0.0', '@mrbrix/sense': 'file:x.tgz' } });
     for (const d of ['node_modules/x', '.next/server', 'dist']) {
